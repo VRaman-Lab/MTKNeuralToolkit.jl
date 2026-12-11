@@ -1,230 +1,203 @@
-# MTKNeuralToolkit
+# STG fit
 
-[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://vraman-lab.github.io/MTKNeuralToolkit.jl/dev/)
-[![Build Status](https://github.com/Dhruva2/MTKNeuralToolkit.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/Dhruva2/MTKNeuralToolkit.jl/actions/workflows/CI.yml?query=branch%3Amain)
-[![Julia](https://img.shields.io/badge/julia-1.10%2B-blue)](https://julialang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+**Elouan Simonneau**
+November 2026
 
+## Abstract
 
-# Building Your Own Neurons & Components in MTKNeuralToolkit
+Conductance-based neuron models are mechanistically interpretable, but fitting them to experimental data is difficult: parameters are degenerate, stiff, and span many timescales. We fit the ion-channel conductances of the pyloric circuit of the crab *Cancer borealis* stomatogastric ganglion (AB, PY, LP) from voltage traces, assuming known channel kinetics and synaptic currents. Our method combines multiple shooting with an annealed observer current, a stage schedule that varies shoot length and loss weights, and alternating freezing certain fit parameters. Via such a staging procedure, we succeed in fitting via forward-mode BFGS. We compare two procedures: a joint fit of the whole network, and a fit in which neurons are first optimised independently from the recorded presynaptic voltages and then jointly. Because intracellular calcium is not experimentally observable, in one experiment we initialise calcium from an amplitude-perturbed prior (50–150% of the true trajectory), considering it as an educated prior. In such a manner, canonical bursting is retrieved in 4/6 seeds. Our results concern parameter recovery within a correct model structure, and rely on voltage recordings from all neurons and on a calcium prior that is informative. The fits are carried out in MTKNeuralToolkit, a new framework for conductance-based modeling.
 
-MTKNeuralToolkit is a framework for wiring up your own custom biophysical components using acausal modeling. The pre-built stuff like `GenericChannel` and `GateSpec` is there to save you time, but everything is just an MTK `System`. If a pre-built component doesn't fit your e.g. custom strange ion channel, you are fully empowered to build your own from scratch.
+## 1. Introduction
 
-The [examples repository](https://vraman-lab.github.io/MTKNeuralToolkit.jl/dev/) has an ordered set of tutorials. Go through them to learn by example.
+Conductance-based models describe neurons through the ion channels that shape their voltage. They can be considered highly biologically plausible, in the sense that they mechanistically replicate many behaviors from biological neurons while abstracting comparatively few. In the context of the stomatogastric ganglion (STG), the primary difficulties are that the problem is badly posed, and that fitting spiking dynamics to voltage traces is challenging. Dynamics are stiff, with gating timescales ranging from milliseconds to hundreds of milliseconds. Voltage is a sensitive function of the conductances, with spikes appearing or vanishing across narrow parameter ranges. [prinz2004], [marder2006], [deistler2022], [alonso2019].
 
-*Note 1: I'm happy with the core functionality but there is much to add and I'm keen for any interested parties to help out! This is a side project where I'm interested in using the simulator for my own purposes, but not in independently turning this into a new version of NEURON. *
+The STG's three-neuron network (AB, PY, LP) generates an endogenous stable triphasic rhythm from disparate underlying conductances. Recovering conductances from the activity it produces tests a fitting method on a problem where the target behaviour is a coordinated, multi-timescale pattern rather than a single spike train. Furthermore, it isn't sensible to inject (experimentally or in simulation) alternative currents, then study and fit to the resulting voltage traces, which would increase the search space.
 
-*Note 2: If you see any architectural issues with the core functionality please let me know! I'd like to build a really solid base for students and others to then add lots of sugar to. *
+Established approaches treat fitting as global search, using evolutionary algorithms or database sampling over many simulated models [prinz2003, druckmann2007]. These become expensive with higher parameter counts [deistler2025] and do not exploit gradient information. Gradient-based fitting has become practical with differentiable simulators [deistler2025], but long simulations of spiking systems remain hard to differentiate through. Small errors in timing accumulate, and mean squared error is uninformative once spikes have drifted out of alignment.
 
-## The context
+![Phase drift when fitting a model, highlighting the need for an alternative loss method to MSE](figures/continuous_8_ab.png)
 
-You could divide the space of neuron simulators into
-1. clock-driven packages designed for huge groups of integrate and fire neurons (eg Brian2, NEST). They have a fixed timestep, and are optimised to update huge numbers of voltage reset events each timestep
-2. biophysical simulators designed to simulate entire voltage spikes along geometries, using differential equations to model ion channels, compartments, and synapses (e.g. NEURON, Jaxley).
+*Figure 1: Phase drift when fitting a model, highlighting the need for an alternative loss method to MSE.*
 
-`MTKNeuralToolkit` belongs to the second category. But it's built on ModelingToolkit which gives it important differences. If we compare first to NEURON:
+Two ideas from state estimation address this. Multiple shooting divides a trajectory into short segments that are optimised jointly [bock1984], and observer-based methods (prediction error method, or teacher forcing) guide the model toward the data while it learns [abarbanel2009, burghi2025a, burghi2025b]. This paper combines these ideas into a staged procedure. Multiple shooting is used with an observer whose gain is annealed to zero, and the shoot length and loss weights are scheduled so that conductances acting on different timescales are each fitted in a stage where they are identifiable. We apply it to the STG network, where canonical bursting is recovered from poor starting parameters, given ground truth synaptic conductances and perturbed ground truth intra-neuron calcium concentrations. Ground truth here being considered as those found by Prinz et al. 2004 [prinz2004]
+We also report the failure mode that remains: when calcium initial conditions must be fitted, multiple shooting reaches a near-perfect loss while the continuous run is poor; furthermore, fitting these calcium initial conditions [ARE VERY BAD BECAUSE THESE CA U0S DEGENERATE BADLY INTO OVERFITTING TO THE POOR INITIAL ION CHANNEL CONDUCTANCES]
+Our contribution is a method and a proof of concept. The fits are carried out in MTKNeuralToolkit, a new framework for conductance-based modelling, and demonstrate that complex fits of this kind are feasible there. Its speed and functionality are the subject of a separate paper.
 
-- Doesn't maintain an entire ecosystem of ODE solvers and autodiff engines, since that's all passed to the rest of the SciML ecosystem .
-- Acausal, so the codebase is tiny and configurable: you just make your own ion channel / synapse / etc as a ModelingToolkit `@component`. The package is just for hooking ion channels to compartments, and compartments to networks.
-- Differentiable, so gradient descent etc is possible (not from this package, just the general SciML stack)
-- Presumably much faster, since we neuroscientists are not as good at numerical analysis as numerical analysts?
+The rest of the paper is organised as follows. Section Methods describes the models, the fitting problem, and the staged procedure. Section Experiments presents experiments on STG models. Section Discussion discusses limitations and identifiability.
 
-You could say all these advantages exist in the recent package [Jaxley](https://github.com/jaxleyverse/jaxley), which is another differentiable neural simulator written in Python/Jax/Diffrax and is much more mature than this package. However there are tradeoffs between using Diffrax/Jax and SciML as your AD-friendly ODE solving stack. For biophysical neural circuits, I feel the long-term advantages are in favour of SciML. For instance in this package you can:
+## 2. Methods
 
-- Use adaptive timestep ODE solvers, and differentiate through them. Much better for simulation speed I hypothesise. Jaxley is restricted to (`fwd_euler`, `bwd_euler`, `crank_nicolson`, `exp_euler`), presumably to maintain differentiability.
-- Take advantage of sparse jacobians for simulation and AD for free, by just going `ODEProblem(mtk_sys, ...; jac=true, sparse=true)`. Jaxley have made their own [tridiax](https://github.com/jaxleyverse/tridiax) for tridiagonal systems, but this presumably won't include e.g. non-local couplings. Increasing coverage would be a massive maintenance cost for them, whereas we get generic MTK sparsity detection for free.
-- Differentiate through a more flexible set of models, such as those with synaptic dynamics, calcium tracking with nernst potentials, or continuous stdp rules. Or whatever you want really, as long as `@mtkcompile` produces a ModelingToolkit system
-- Not have to maintain
- 
-- Differentiable using adaptive timestep simulations (unlike Jaxley). You can use all the DifferentialEquations.jl tricks like automatically finding and exploiting jacobians and sparsity for faster simulation and autodiff.
+### 2.1 Models
 
-And then pragmatically, building on MTK gives a much much smaller codebase to maintain, and it's much much easier to build functionality. I'm far from a top level coder, but I programmed this version from scratch (taking full advantage of useful and well programmed existing attempts by my excellent students Elouan Simmoneau and Ella Bennison, who had little previous knowledge of biophysics, neuroscience or circuit theory) in about a week and a bit of solid work. With help and occasional hindrance from GLM5.2. That would be completely impossible in another framework I think. 
+We study a conductance-based system built in MTKNeuralToolkit: the pyloric circuit of the crab stomatogastric ganglion (STG) as modeled by [prinz2004]. In the STG, the pyloric rhythm is a triphasic motor pattern that drives the filtering of food through the foregut. The model reproduces it with three single-compartment neurons, the anterior burster (AB) and the pyloric (PY) and lateral pyloric (LP) followers, coupled by seven synapses, both cholinergic and glutamatergic. The AB neuron bursts intrinsically, and PY and LP burst in alternation through AB drive and mutual inhibition.
 
-### The context (Julia ecosystem)
+Each neuron has membrane potential $V$ obeying
 
-*please let me know if i missed anything out!*
+$$
+C\,\dot V = -\sum_{i} \bar g_i\, m_i^{p_i} h_i^{q_i}\,(V - E_i) \;-\; I_{\mathrm{syn}} \;+\; I_{\mathrm{ext}} \;+\; I_{\mathrm{obs}},
+$$
 
-- [SpikingNeuralNetworks.jl](https://juliasnn.github.io/SpikingNeuralNetworks.jl/dev/) looks very cool, much more mature, and I can't comment much on it as I just found it. Big difference is it's not using the SciML stack for simulation it seems?
+where $\bar g_i$ is the maximal conductance of channel $i$ and $E_i$ its reversal potential, and each gating variable $x \in \{m_i, h_i\}$ relaxes as
 
+$$
+\dot x = \frac{x_\infty(V) - x}{\tau_x(V)}.
+$$
 
-- I had a go at doing this previously with students Andrea Hincapie and Pavel Piekarz doing some heroic coding: [neuronbuilder.jl](https://discourse.julialang.org/t/ann-neuronbuilder-jl-a-differentiable-neuronal-simulator/78743). I stopped as it was built on an earlier version of MTK and we had to make our own hacky implementations for connecting and extending components, so got more complicated than it was worth. The current codebase is much cleaner and feels more easily extendable.
+$I_{\mathrm{obs}}$ is the observer current (Section Observer current and gain annealing), zero outside of fitting. The STG neurons have eight in total: fast sodium (Na), transient and slow calcium (CaT, CaS), delayed-rectifier potassium (Kdr), calcium-activated potassium (KCa), A-type potassium (Ka), the hyperpolarisation-activated cation current (H), and leak [alonso2019, Liu1997, prinz2004]. Their time constants span milliseconds (Na, Kdr) to hundreds of milliseconds (CaS, H), which motivates the staging in Section Stage schedule. The STG bursting depends on an additional state per neuron, the intracellular calcium concentration,
 
-- Wiktor Phillips and the Julia lab were building [conductor](https://github.com/wsphillips/Conductor.jl/tree/main), but feels like work stopped...?
+$$
+\frac{d[\mathrm{Ca}]}{dt} = -\frac{[\mathrm{Ca}]}{\tau_{\mathrm{Ca}}} + \phi\,\frac{I_{\mathrm{Ca}}}{C},
+$$
 
-- 
+where $\tau_{\mathrm{Ca}}$ is the removal time constant, $\phi$ converts current to concentration change, and $I_{\mathrm{Ca}}$ sums the CaT and CaS currents. Calcium reversal potential is no longer fixed, but follows the Nernst relation with $[\mathrm{Ca}]$, and KCa is gated by calcium in addition to voltage. Here, calcium acts as a second, slow driver that couples the channels to one another.
 
-### Lessons learnt / cons
+This coupling matters for fitting. Calcium-influx conductances (CaT, CaS) and calcium-sensitive ones (KCa) depend on each other through $[\mathrm{Ca}]$, so under multiple shooting their effects on the loss are entangled, and the initial calcium value of each shoot becomes a further unknown. We address the first with alternating fits (Section Stage schedule) and examine the second in Section Calcium perturbances.
 
-*(might be relevant if you use or develop MTK. Or maybe you could point me to functionality that already does this stuff in MTK)*
+The STG is also a useful target because it is degenerate: very different conductance sets produce similar rhythms [prinz2004, Liu1997, burghi2025a, burghi2025b]. Behavior recovery is therefore judged on the resulting activity, with canonical parameter recovery being of secondary importance at best, and primarily a question of recovering suitable conductance ratios instead of matching a reference. These ratios are themselves not a good metric, as these conditional relationships are non-linear and non-convex [golowasch2002].
 
-- `@mtkcompile` doesn't scale for large systems. So I had to use a ...hack? Made my own vectorised versions of Pin, OnePort, TwoPort etc in the MTK standard library. Then you can make a vector of components (eg Hodgkin huxley neurons) with little compile overhead. **Unfortunately** you need to define your components twice to make use of this: scalar and vectorised case (i guess you could do vectorised with N=1 too). I tried to make a macro that builds a vectorised component out of a scalar one, and even got it to work a bit, but ditched it as it was getting ugly and felt fragile. **But I'd love it if MTK developers made something like this for me!!**. Right now you have to define components twice: scalar and vector. Which is ugly.
+Synaptic currents take the form $I_{\mathrm{syn}} = \sum_k \bar g_k\, s_k\,(V_{\mathrm{post}} - E_k)$, with $s_k$ driven by presynaptic voltage. Gating kinetics, synaptic currents and synaptic strengths are treated as known. Only the maximal conductances $\bar g_i$ of the ion channels are fitted, in $\log \bar g$, which enforces positivity and equalises conductances that differ by orders of magnitude, in a similar idea to [deistler2025].
 
-- I wanted to be very correct originally, and eg build electric ion channels as a battery (reversal) in series with a nonlinear resistor (ion channel gates). It just feels elegant and correct. But then each neuron has too many pins and connecting equations and `@mtkcompile` isn't happy. **It would be great to have a functionality that 'simplifies out' the pins and observed variables from components** so I could build properly and then have a final result with low algebraic burden.
+### 2.2 What does a successful fit consist in? What is "success"?
 
-# Rough outline of how it works
+This subsection seeks to tackle two questions:
+-The first, what is a succesful fit? Here I look at how do we determine the extent to which a fit needs to adapt a pre-existing system for it to be considered a full fit. For instance, modeling the STG as in [prinz2004] has hundreds of parameters, ranging from internal ion channel kinetics, calcium pool properties, synapse kinetics, to ion channel conductances. Burghi et al. 2025 [burghi2025a] highlight the risks of intrinsic currents 'absorbing' synaptic currents (and vice versa), ie supplanting their role; which is often a problem leading to poor local minima while fitting, and reduces to what extent the fit can retroactively be considered bio-interpretable, as the degeneracy of the problem means that the fit will often differ more. As such counterproductive towards the objective of finding bio-interpretable dynamics. Here, parameters that can be guessed, or considered to be part of a warm start hypothesis, or otherwise consist in the intrinsics of a building block, or scaffolding, are not assessed. Therefore, we decide to consider fit only the conductances of ion channels for this preliminary work. Prior work [goncalves2020, deistler2025sbi] consider 31 free parameters (24 membrane parameters, the ion channel conductances here, and 7 synapse parameters); we consider only the 24.
 
----
+### 2.3 On fitting conductance models: spike-time mismatch and the failure of MSE
 
-## 1. `OnePort`, `TwoPort` and `extend`
+The default objective for trajectory fitting is the mean squared error (MSE) between simulated and target voltage over the whole simulation window. For spiking neurons this objective is poorly behaved. Two spike trains that appear functionally equivalent can be offset by a small fraction of a spike width, and MSE then penalises them as if they were unrelated. When the spikes do not overlap at all, the squared error of a misplaced spike is roughly the sum of the energies of the target spike and of the model spike, roughly twice the error incurred by a silent model that holds a constant value. A mistimed spike is therefore worse, under MSE, than no spike. Since perfectly aligned spikes are hard to reach from an arbitrary initialisation, the optimiser is pushed toward quiescent solutions that sit near the mean of the target. We observed this failure repeatedly in preliminary fits. Figure in introduction (Figure 1).
 
-Most electrical components, e.g. capacitor, ion channels, are built on the idea of an `OnePort`. An `OnePort` has a positive pin (`p`) and a negative pin (`n`), a voltage across them (`v`), and a current flowing through it (`i`).
+Related work fits conductance-based models with teacher forcing over very short shoots and compares smoothed spike trains rather than raw voltage [burghi2025a] [burghi2025b]. We arrived at our procedure independently, starting from a PEM observer alone. This work differs in that the observer is a continuous current in the membrane equation, handled directly by the ODE solver and annealed over stages, rather than a discrete state substitution, and in that shoots are generally longer and the loss remains voltage MSE. MTKNeuralToolkit as a tool functions better with fewer, longer shoots, motivating this decision. The objective was not inherently to compare the two approaches, rather to see if one was possible.
 
-If you are building something that connects two different compartments—like a GapJunction or a ChemicalSynapse—you will use a TwoPort. A TwoPort gives you two sets of pins (p1, n1, v1, i1 and p2, n2, v2, i2).
+### 2.4 MTKNeuralToolkit
 
-When you build a custom channel, you don't have to worry about connecting pins manually. You just define the math for your channel, put it in an `OnePort`, and use `extend`. The `build_compartment` function will handle connecting it to the rest of the cell using Kirchhoff's laws automatically.
+This paper fits in as both a segment of independent research, and a proof of concept of functionality of a new framework for conductance neuron modeling, MTKNeuralToolkit.  ....
+MTKNeuralToolkit is a : [INSERT DHRUVA STATEMENT]
 
-Here is the skeleton for making your own custom channel:
+### 2.5 Multiple shooting
 
-```julia
-using ModelingToolkit: t_nounits as t, D_nounits as D, @named, @variables, @parameters, @component, System, Equation, SymbolicT, extend
-using ModelingToolkitStandardLibrary.Electrical: OnePort
+Fitting a long trajectory in a single pass is both expensive and fragile. Multiple shooting [bock1984, abarbanel2016] instead cuts a run of duration $T$ into $N$ shoots $[t_j, t_{j+1}]$, each simulated from its own initial condition and differentiated independently. Gradients are accumulated shoot by shoot rather than through the whole trajectory, and since shoots are independent they run in parallel, which is what made the longer simulations in this work tractable.
 
-@component function MyWeirdChannel(; name, g=1.0, E_rev=10.0)
-    # 1. Grab your standard OnePort
-    @named oneport = OnePort()
-    @unpack v, i = oneport
-    
-    # 2. Define your parameters and state variables
-    @parameters g=g E_rev=E_rev
-    @variables x(t)=0.0
-    
-    # 3. Write your dynamics. 
-    # IMPORTANT: The current equation MUST be assigned to `i`.
-    eqs = Equation[
-        D(x) ~ (1.0 - x) / 10.0,  # some custom gating variable
-        i ~ g * x * (v - E_rev)   # the toolkit handles the KCL signs for you!
-    ]
-    
-    # 4. Extend the OnePort and return it
-    return extend(System(eqs, t, [x], [g, E_rev]; systems=System[], name=name), oneport)
-end
-```
+Short shoots bound drift by shoot duration (Section Introduction). Neighbouring shoots overlap by one sample. Gating variables are initialised from the target trajectory. Calcium initial conditions come from an amplitude-perturbed copy of the ground-truth trajectory, perturbed at an order of 50%–150% (Section Calcium perturbances). Continuity across boundaries is encouraged by a penalty on the gap between the end state of one shoot and the start state of the next,
 
-Because you hooked it to an `OnePort`, you can just pass this directly to `build_compartment` and it will snap right in alongside `GenericChannel`s.
+$$
+\mathcal{L}_{\mathrm{cont}} = \sum_{j=1}^{N-1} \big\| \phi(s_j;\, t_j \to t_{j+1}) - s_{j+1} \big\|^2,
+$$
 
----
+where $\phi$ is the flow of the model.
 
-## 2. `GateSpec` and `GenericChannel` are just conveniences
+### 2.6 Observer current and gain annealing
 
-You don't *have* to use `GateSpec`. It's just a struct we provide to save you from writing the same `alpha * (1 - x) - beta * x` boilerplate over and over. 
+A model that cannot yet behave reasonably well gives the optimizer little to work with. We therefore start from a guided model: a prediction-error-method (PEM) observer, i.e. teacher forcing, injects into the membrane a current proportional to the voltage error,
 
-If you want to use it, just remember it expects an `(alpha, beta)` tuple:
+$$
+I_{\mathrm{obs}}(t) = K\,\big(V^\ast(t) - V(t)\big),
+$$
 
-```julia
-struct GateSpec
-    name::Symbol
-    power::Integer
-    ic::AbstractFloat
-    dynamics::Function # Must return (alpha, beta)
-end
-```
+with $V^\ast$ the target voltage and $K$ the gain. This is the continuous-time counterpart of generalized teacher forcing [abarbanel2009, burghi2025b], in which the predicted voltage is replaced at each step by a convex combination $\check v_t = \check v_t^- + \gamma\,(v_t - \check v_t^-)$ of prediction and measurement, $\gamma\in[0,1]$. Under a forward-Euler step of size $\delta$, our current gives such an update with $\gamma \approx \delta K / C$ to first order, so the two parametrisations differ in where the correction enters (a current integrated by the ODE solver, rather than a state substitution) but not in kind. Within this family, $\gamma = 0$ is free-running simulation-error identification and $\gamma = 1$ is plain teacher forcing; annealing $K\to 0$ moves our fit from the second extreme to the first. Following [burghi2025b], the guided model is best read as a nonlinear filter (a Luenberger-type observer) for the membrane voltage, trained jointly with the parameters.
 
-Most textbooks use `(inf, tau)` instead of `(alpha, beta)`. Don't manually convert them! Just use a helper function:
+The observer pulls spike timing and subthreshold voltage toward the target, so that the model is aligned before it can reproduce the behaviour unaided. The same current provides a loss signal at no extra cost. The *observer effort*,
 
-```julia
-# Convert (inf, tau) -> (alpha, beta)
-InfTau(inf_fn, tau_fn) = v -> (inf_fn(v) ./ tau_fn(v), (1.0 .- inf_fn(v)) ./ tau_fn(v))
+$$
+\mathcal{L}_{\mathrm{obs}} = \int I_{\mathrm{obs}}(t)^2\,dt,
+$$
 
-# For calcium-dependent gates that need both v and ca:
-InfTauCa(inf_fn, tau_fn) = (v, ca) -> (inf_fn(v, ca) ./ tau_fn(v), (1.0 .- inf_fn(v, ca)) ./ tau_fn(v))
-```
+measures how much help the model needed. One interpretation of the correction term of an observer is as an estimate of unmodelled input disturbances [sontag1998]; [burghi2025b] invoke this to explain why very small $\gamma$ already yields good filter predictions. Read this way, $\mathcal{L}_{\mathrm{obs}}$ is the size of the current the model would need in addition to its own to reproduce the data, and parameters under which it is small are parameters under which the model already behaves like the target. We treat this as an interpretation, not as a guarantee for our nonlinear, calcium-coupled model.
 
-If your channel has dynamics that don't fit the standard `g * m^power * (v - E_rev)` shape (like the FitzHugh-Nagumo model), skip `GenericChannel` entirely and use the `OnePort` trick above. You are free to do whatever you want inside your `OnePort`'s equations.
+As fitting progresses, $K$ is annealed towards zero and the objective shifts from observer effort to free-running MSE.
 
----
+### 2.7 Timescales and identifiability
 
-## 3. The Calcium Sign Trap
+Channels differ in how quickly their gates move. Consider a window of length $w$ and a channel $k$ whose gating product $g_k(t)=m_k^{p_k}h_k^{q_k}$ has a time constant $\tau_k \gg w$. Over the window the gate stays close to its initial value $g_k(t_0)$, so the channel contributes
 
-If you are building custom calcium channels or calcium pools, you need to know about MTK's `Flow` connector convention.
+$$
+I_k(t) \approx \theta_k\,\big(V(t)-E_k\big), \qquad \theta_k=\bar g_k\,g_k(t_0).
+$$
 
-When you `connect()` two flow ports, MTK enforces that their flows sum to zero (KCL for chemicals). The `CalciumPool` tracks concentration using:
-`D(Ca) = decay_term + pool.J_Ca`
+Summing over a set $\mathcal{F}$ of such channels gives
 
-If a calcium channel pushes calcium *out* of its port (positive `J_Ca`), the pool receives a *negative* `J_Ca` because they sum to zero. If `pool.J_Ca` is negative, `Ca` drops. If `Ca` drops to zero, your Nernst equation `log(Ca_out / Ca)` goes to infinity, and your neuron voltage will instantly shoot to ±infinity.
+$$
+I_{\mathcal{F}}(t) \approx G\,V(t) - B, \qquad G=\sum_{k\in\mathcal{F}}\theta_k,\quad B=\sum_{k\in\mathcal{F}}\theta_k E_k,
+$$
 
-**The Fix:** 
-When translating inward calcium currents (where the electrical current `i = g*(v - E_rev)` is negative), your `conversion_factor` in `CaVChannel` must be **positive**.
+that is, a leak-like current whose conductance $G$ and offset $B$ are the only quantities the voltage trace can see. Any change of the individual $\theta_k$ that preserves $G$ and $B$ leaves $I_{\mathcal{F}}$ unchanged, so $|\mathcal{F}|-2$ directions in parameter space are invisible in the frozen-gate limit. Equivalently, the sensitivities $\partial I_{\mathcal{F}}/\partial\bar g_k = g_k(t_0)\,(V(t)-E_k)$ are all combinations of the two functions $V(t)$ and $1$.
 
-A positive `conversion_factor` multiplied by a negative `i` gives a negative channel `J_Ca`. The `connect()` law flips it to a positive `pool.J_Ca`, safely increasing your Calcium concentration and creating the stable negative feedback loop you want.
+In practice gates are not exactly frozen. Over a window $w\ll\tau_k$ the gate moves by roughly a fraction $w/\tau_k$ of its range, and only this movement distinguishes channel $k$ from a leak and from the other slow channels. Slow conductances are therefore weakly identifiable from short windows, and the information that separates them grows as the window approaches $\tau_k$.
 
+This is the rationale for the schedule. Short windows constrain the fast conductances (Na, Kdr), while the slow ones (H, CaS, and KCa through the calcium state) require windows comparable to their time constants. Such windows are unusable unaided, because of phase drift (Section Multiple shooting), and are made tractable by a strong observer gain (Section Observer current and gain annealing).
 
-```julia
-# WRONG: conversion_factor = -0.94
-# This causes calcium to drain to 0, blowing up the simulation.
+### 2.8 Stage schedule
 
-# CORRECT: conversion_factor = 0.94 / 20.0  (assuming tau_Ca = 20.0)
-@named cav = CaVChannel(g=3.0, conversion_factor=0.047, gates=my_gates, Ca_out=3000.0, nernst_factor=12.19)
-```
+We therefore use the following staging methodology, whereby:
 
----
+Stage $i$ minimises a weighted sum of three terms,
 
-## 4. Don't fight the circuit signs
+$$
+\mathcal{L}^{(i)} \;=\; w_{\mathrm{obs}}^{(i)}\,\mathcal{L}_{\mathrm{obs}}
+\;+\; w_{\mathrm{mse}}^{(i)}\,\mathcal{L}_{\mathrm{mse}}
+\;+\; w_{\mathrm{cont}}^{(i)}\,\mathcal{L}_{\mathrm{cont}},
+$$
 
-When porting biological equations, you'll often see:
-`I_Na = g * m^3 * h * (E_Na - V)`
+where $\mathcal{L}_{\mathrm{obs}}$ is the observer effort (Section Observer current and gain annealing), $\mathcal{L}_{\mathrm{mse}}$ the voltage MSE between the free-running shoots and the target, and $\mathcal{L}_{\mathrm{cont}}$ the continuity penalty (Section Multiple shooting); each is summed over the $N^{(i)}$ shoots of stage $i$. Tables 1 and 2 give the schedule.
 
-You might be tempted to write `i ~ g * (E_rev - v)` in your custom `OnePort` to match the textbook. **Don't.**
+*Table 1: Joint fit schedule. $N$: shoots; $K$: observer gain; $w$: loss weights; alt.: alternating fit of calcium-related conductances. Iteration cap 140 (100 in stages 7–9), tolerance $10^{-10}$.*
 
-Always write it as `i ~ g * (v - E_rev)`. 
+| $i$ | $N$ | $K$ | $w_{\mathrm{obs}}$ | $w_{\mathrm{mse}}$ | $w_{\mathrm{cont}}$ | alt. |
+|--:|--:|--:|--:|--:|--:|:-:|
+| 1 | 16 | 0.285 | 0.9 | 0 | 0.1 | ✓ |
+| 2 | 40 | 0.2 | 0.9 | 0 | 0.1 | ✓ |
+| 3 | 160 | 0.12 | 0.8 | 0 | 0.2 | ✓ |
+| 4 | 800 | 0.025 | 0.25 | 0.5 | 0.25 | |
+| 5 | 2000 | 0 | 0 | 1 | 0.5 | |
+| 6 | 800 | 0 | 0 | 1 | 0.5 | |
+| 7 | 400 | 0 | 0 | 1 | 0.25 | |
+| 8 | 160 | 0 | 0 | 1 | 0.1 | |
+| 9 | 40 | 0 | 0 | 1 | 0.05 | |
 
-Why? Because `build_compartment` connects your channel to the membrane capacitor. By KCL, the current flowing *out* of the capacitor equals the current flowing *in* to the channel. The toolkit's capacitor equation is `D(v) = i_cap / C`. The maths automatically resolves to `D(v) = - sum(i_channels) / C = sum(g * (E_rev - v)) / C`. It perfectly matches your biology without you having to manually distribute negative signs. Stick to standard electrical convention inside your components and let the acausal framework do the algebra!
+*Table 2: Per-neuron schedule (stages 1–8, each neuron fitted independently) followed by joint refinement (stages 9–10). Alternation applies to AB only. Iteration cap 200 (per-neuron) and 180 (joint), tolerance $10^{-11}$.*
 
+| $i$ | $N$ | $K$ | $w_{\mathrm{obs}}$ | $w_{\mathrm{mse}}$ | $w_{\mathrm{cont}}$ | alt. |
+|--:|--:|--:|--:|--:|--:|:-:|
+| 1 | 16 | 0.35 | 0.9 | 0 | 0.1 | ✓ |
+| 2 | 40 | 0.3 | 0.8 | 0 | 0.2 | ✓ |
+| 3 | 160 | 0.125 | 0.2 | 0.55 | 0.25 | ✓ |
+| 4 | 400 | 0.05 | 0.05 | 1 | 0.5 | |
+| 5 | 2000 | 0 | 0 | 1 | 0.5 | |
+| 6 | 160 | 0.1 | 0.2 | 0.5 | 0.4 | ✓ |
+| 7 | 40 | 0.05 | 0.05 | 1 | 0.25 | |
+| 8 | 16 | 0.05 | 0.05 | 1 | 0.1 | |
+| 9 | 40 | 0.15 | 0.7 | 0.15 | 0.15 | ✓ |
+| 10 | 16 | 0.15 | 0.35 | 0.5 | 0.15 | ✓ |
 
----
+The intention is to sweep through the different stages, each tilted towards optimizing a certain conductance. *INSERT EXPERIMENT HERE*
 
-## 5. Vectorized Components (Saving Compilation Time)
+#### 2.8.1 Parameter choice
 
-If you want to simulate a network of 1,000 identical neurons, you *could* build 1,000 scalar compartments and let MTK compile them. But MTK compilation scales with the number of equations, so building massive scalar networks will make your `@time mtkcompile(net.sys)` take forever and eat all your RAM. 
+Hyperparameters were chosen empirically, with little in the matter of parameter sweep.
 
-To fix this, the toolkit supports **Vectorized** components. Instead of passing `topology=Scalar()`, you pass `topology=Vectorized(N)`. The toolkit will automatically create array variables (e.g. `v[1:N]`) and use broadcasted math (`./`, `.*`), collapsing 1,000 equations into a single vectorized equation that MTK compiles instantly. 
+#### 2.8.2 Alternating fits of calcium-related conductances
 
-You build a vectorized compartment exactly the same way you build a scalar one—just swap the topology!
+In the STG calcium circuit, $[\mathrm{CaT}]$ and $[\mathrm{CaS}]$ channels set the calcium influx, and $[\mathrm{Ca}]$ in turn gates $[\mathrm{KCa}]$ and shifts the calcium reversal potential through the Nernst relation (Section Models). The effect of a $[\mathrm{KCa}]$ conductance on the loss therefore depends on the calcium trajectory produced by $[\mathrm{CaT}]$ and $[\mathrm{CaS}]$, and the reverse.
 
-```julia
-N = 100
-top = Vectorized(N)
+To limit this entanglement, some stages alternate between two groups of parameters: the calcium-influx conductances ($[\mathrm{CaS}]$ and $[\mathrm{CaT}]$ of AB and PY, $[\mathrm{CaS}]$ of LP) and the calcium-activated potassium conductance ($[\mathrm{KCa}]$) of AB. Within a block, one group is optimized while the other is held fixed. Only AB has a $[\mathrm{KCa}]$ channel in the model, so alternation is disabled when PY or LP is fitted on its own. Blocks alternate in a fixed order, and a block ends when the plateau criterion of Section Optimization is met or the iteration limit is reached. Alternation is used in the early, long-window stages only (stages 1–3 of the joint schedule; stages 1–3 and 6 of the per-neuron schedule; both refinement stages), and later stages optimize all conductances together.
 
-@named soma = Capacitor(topology=top, C=1.0)
-@named na_ch = GenericChannel(topology=top, g=120.0, E_rev=50.0, gates=sodium_gates)
-@named k_ch  = GenericChannel(topology=top, g=36.0, E_rev=-77.0, gates=potassium_gates)
+Alternating between parameter groups is block coordinate descent. Our motivation is practical: each block is a lower-dimensional problem in which the calcium signal that couples the groups changes more slowly than when all conductances move at once.
 
-# This single compartment represents 100 identical cells bundled together
-pop = build_compartment(soma, [na_ch, k_ch]; name=:pop, V_init=-65.0, topology=top)
-```
+### 2.9 Optimization
 
-*Tip: Always make sure your custom gate functions use element-wise operators (`./`, `.*`, `.^`) so they work smoothly when passed a vectorised voltage `v`.*
+**Parametrization and solver.** The fitted parameters are the conductances of the ion channels, optimized in $\log \bar g$ within box bounds ($\log(1e^{-3})-\log(150)$, except for sodium ($[\mathrm{Na}]$) channels which are lower bounded to $\log(30)$. We consider this a reasonable guess prior, which also helps counter cases of a model falling into a local optima of not firing at all. All fits start from a fixed vector in which each conductance is set to the nearest of $\{80, 8, 0.8\}$ to its canonical value, so the start lies within a factor of 10 of the target. Shoots are simulated with a TRBDF2 solver, using tolerances of $[\mathrm{1e^{-11}}]$ for ground truth simulations, $[\mathrm{1e^{-10}}]$ for group fits and $[\mathrm{1e^{-11}}]$ for the individual fit and the subsequent joint fit. This is due to computation time, decreasing the tolerance value increases the time taken to solve the system, and decreasing it too low for the group stage becomes unwieldingly and uninterestingly long. Gradients are computed by forward-mode automatic differentiation. Shoots are distributed over 16 threads, due to hardware availability predispositions and 16 being a easy-to-work with divider.
 
----
+## 3. Experiments
 
-## 6. Wiring Synapses: Blocks vs. Point-to-Point
+### 3.1 STG with ground-truth Ca initial conditions
 
-Once you start using vectorised compartments, you need a way to wire them together. The toolkit gives you two ways to do this depending on whether you want dense population connectivity or specific cell-to-cell wiring.
+#### 3.1.1 grouped fitting vs spliced-> Group
 
-### Option A: Synapse Blocks (Dense / All-to-All)
-If you have a weight matrix `W` (size `N_post x N_pre`) defining the connectivity between two populations, use `build_synapse_block`. It creates a single `VectorizedExpSynapse` that computes `I_syn = W * s` via matrix multiplication. This is extremely fast.
+### 3.2 Calcium perturbances
 
-```julia
-W_EI = 0.1 .* rand(N_I, N_E)   # Weight matrix from E pop to I pop
+Calcium perturbances
 
-# Automatically wires pop_E's voltages to pop_I's synaptic currents
-syn_EI = build_synapse_block(pop_E, pop_I, W_EI; name=:syn_EI, E_rev=0.0)
+## 4. Discussion
 
-synapse_specs = [syn_EI]
-net = build_acausal_network([pop_E, pop_I]; synapse_specs=synapse_specs)
-```
+## 5. Reproducibility
 
-### Option B: Point-to-Point `SynapseSpec`
-Sometimes you don't want a dense matrix. Maybe you just want cell 1 to connect to cell 2 inside a single vectorized population. You can manually pick out the specific array indices from the `interfaces` and pass them to a scalar `ExpSynapse` via a `SynapseSpec`.
-
-```julia
-@named syn_1to2 = ExpSynapse(g_max=2.0, τ=5.0, E_rev=0.0)
-
-# Explicitly grab index 1 for pre_V, index 2 for post_V, and index 2 for the post_I_syn
-synapse_specs = [
-    SynapseSpec(hh.interfaces.V[1], hh.interfaces.V[2], hh.interfaces.I_syn[2], syn_1to2)
-]
-
-net = build_acausal_network([hh]; synapse_specs=synapse_specs)
-```
-
-The `build_acausal_network` function is smart enough to look at your `SynapseSpec`s. If multiple synapses converge on the exact same target (e.g., `1→2` and `4→2`), it will automatically sum their currents into a single equation for `I_syn[2]` before grounding the unused indices for you.
+## 6. Conclusion
