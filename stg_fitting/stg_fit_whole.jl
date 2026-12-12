@@ -45,12 +45,12 @@ println("Threads.nthreads() = ", Threads.nthreads())
 
 const ABORT = Threads.Atomic{Bool}(false)
 const LAST_RUN = Ref(zeros(3, 0))
-Random.seed!(42)
+Random.seed!(1)
 
-const CA_FUZZ::Float64 = 0.15
-const CA_SEED::Int = 67
-const CA_LB_FACTOR = 0.25
-const CA_UB_FACTOR = 2.0
+const CA_FUZZ::Float64 = 0.25
+const CA_SEED::Int = 1
+const CA_LB_FACTOR = 0.75
+const CA_UB_FACTOR = 1.25
 const CA_CONT_TOL = 0.05
 const GLOBAL_TOL = Ref(1e-9)
 
@@ -170,6 +170,7 @@ const abort_cb = abort_callback(ABORT)
 const LATEST_LOSS_COMPONENTS = Ref((obs=0.0, mse=0.0, cont=0.0, cca=0.0, total=0.0, tot_raw=0.0, x=Float64[]))
 const CB_PREV_U  = Ref{Union{Nothing,Vector{Float64}}}(nothing)
 const EVAL_COUNT = Ref(0)
+const LAST_EVAL_COUNT = Ref(0)
 
 # ============================================================
 # True STG network: geometry and channel constructors, AB/PY/LP
@@ -282,16 +283,14 @@ true_g = Dict(
 
 # Starting guess (warm start for stage 1)
 guess_g = Dict(
-    :AB => Dict(:cas=>8.0, :cat=>0.8, :h=>0.8, :ka=>80.0, :kca=>8.0, :kdr=>80.0, :na=>80.0),
-    :LP => Dict(:cas=>8.0, :h=>0.8, :ka=>8.0, :kdr=>8.0, :leak=>0.8, :na=>80.0),
-    :PY => Dict(:cas=>8.0, :cat=>8.0, :h=>0.8, :ka=>8.0, :kdr=>80.0, :leak=>0.8, :na=>80.0),
+    :AB => Dict(:cas=>8.0, :cat=>0.8, :h=>0.08, :ka=>80.0, :kca=>8.0, :kdr=>80.0, :na=>80.0),
+    :LP => Dict(:cas=>8.0, :h=>0.08, :ka=>8.0, :kdr=>8.0, :leak=>0.8, :na=>80.0),
+    :PY => Dict(:cas=>8.0, :cat=>8.0, :h=>0.08, :ka=>80.0, :kdr=>80.0, :leak=>0.08, :na=>80.0),
 )
 
-guess_g = Dict(
-     :AB => Dict(:cas=>5.984725416364067, :cat=>2.245241753674162, :h=>0.01881771461287906, :ka=>43.4982996830084, :kca=>5.800840260101913, :kdr=>135.66226499230348, :na=>98.59097492515522),
-     :LP => Dict(:cas=>4.487467038759995, :h=>0.03238456678462808, :ka=>22.2412836037811, :kdr=>20.929871299745834, :leak=>0.03206987306757611, :na=>87.86897217738674),
-     :PY => Dict(:cas=>0.5683156739739778, :cat=>1.4136873758656368, :h=>0.07686781386521219, :ka=>23.267491520954408, :kdr=>149.97346835934297, :leak=>0.006804391256291466, :na=>32.00369890234294),
-)
+#for conductances in values(guess_g)
+#    map!(g -> g * (1 + CA_FUZZ * (2rand() - 1)), values(conductances))
+#end
 
 const NEURONS = (:AB, :PY, :LP)
 const TUNABLE_SETS = Dict(
@@ -412,11 +411,11 @@ end
 
 #   P1, P2   : plateau stop — end the current run when best-so-far total has improved
 #              by <= P1% over the last P2 iterations. P2=0 disables the check.
-mkstage(; n_shoots, k, w_obs, w_mse, w_cont, y=4.0, max_iters=140, alternate::Union{Bool,NamedTuple}=false,
-        fit_ca::Bool=false, tolerance::Float64=1e-10, w_cca::Float64=0.1, P1::Float64=0.1, P2::Int=8) =
+mkstage(; n_shoots, k, w_obs, w_mse, w_cont, y=4.0, max_iters=100, alternate::Union{Bool,NamedTuple}=false,
+        fit_ca::Bool=false, tolerance::Float64=1e-11, w_cca::Float64=0.1, P1::Float64=0.1, P2::Int=10, P3::Int=50) =
     (n_shoots=n_shoots, k=Float64(k), w_obs=Float64(w_obs), w_mse=Float64(w_mse),
      w_cont=Float64(w_cont), y=Float64(y), max_iters=max_iters, alternate=alternate, fit_ca=fit_ca, w_cca=w_cca, tolerance=tolerance,
-     P1=Float64(P1), P2=Int(P2))
+     P1=Float64(P1), P2=Int(P2), P3=Int(P3))
 
 const CA_ALT = (groups   = (((:AB,:cas),(:AB,:cat),(:PY,:cas),(:PY,:cat),(:LP,:cas)),
                             ((:AB,:kca),)),
@@ -424,15 +423,15 @@ const CA_ALT = (groups   = (((:AB,:cas),(:AB,:cat),(:PY,:cas),(:PY,:cat),(:LP,:c
                 divider  = 10)
 
 const STAGES = [
-    mkstage(n_shoots=16,   k=0.285,  w_obs=0.9, w_mse=0, w_cont=0.1, alternate=CA_ALT, P2=7),
-    mkstage(n_shoots=40,   k=0.2,  w_obs=0.9, w_mse=0, w_cont=0.1, alternate=CA_ALT, P2=7),
-    mkstage(n_shoots=160,  k=0.12, w_obs=0.8, w_mse=0, w_cont=0.2, alternate=CA_ALT, P2=5),
+    mkstage(n_shoots=16,   k=0.285,  w_obs=0.85, w_mse=0, w_cont=0.15, alternate=CA_ALT, P2=4),
+    mkstage(n_shoots=40,   k=0.2,  w_obs=0.8, w_mse=0, w_cont=0.2, alternate=CA_ALT, P2=4),
+    mkstage(n_shoots=160,  k=0.12, w_obs=0.75, w_mse=0, w_cont=0.25, alternate=CA_ALT, P2=4),
     mkstage(n_shoots=800,  k=0.025,  w_obs=0.25, w_mse=0.5, w_cont=0.25),
     mkstage(n_shoots=2000, k=0.0,  w_obs=0, w_mse=1, w_cont=0.5),
-    mkstage(n_shoots=800,  k=0.0,  w_obs=0, w_mse=1, w_cont=0.5),
-    mkstage(n_shoots=400,  k=0.0,  w_obs=0, w_mse=1, w_cont=0.25, max_iters=100),
-    mkstage(n_shoots=160,  k=0.0,  w_obs=0, w_mse=1, w_cont=0.1, max_iters=100),
-    mkstage(n_shoots=40,   k=0.0,  w_obs=0, w_mse=1, w_cont=0.05, max_iters=100)
+    mkstage(n_shoots=800,  k=0.05,  w_obs=0.05, w_mse=1, w_cont=0.5),
+    mkstage(n_shoots=400,  k=0.05,  w_obs=0.05, w_mse=1, w_cont=0.25, max_iters=100),
+    mkstage(n_shoots=160,  k=0.05,  w_obs=0.05, w_mse=1, w_cont=0.1, max_iters=100),
+    mkstage(n_shoots=40,   k=0,  w_obs=0, w_mse=1, w_cont=0.05, max_iters=100)
 ]
 
 function split_shoots(N, n_shoots; overlap=1)
@@ -748,10 +747,16 @@ function make_callback(stage, stage_idx, nshoots, l0, x0, t0;
                 done = true
             end
         end
-        # (3) hit segment length
+        # (3) plateau stop: too many evals without improvement (P3)
+        if EVAL_COUNT[] - LAST_EVAL_COUNT[] > stage.P3
+            reason[] = :plateau_eval; done = true
+        end
+        LAST_EVAL_COUNT[] = EVAL_COUNT[]
+        # (4) hit segment length
         if !done && state.iter >= seg_len
             reason[] = seg == nseg ? :max_iters : :segment; done = true
         end
+        
 
         seginfo = active === nothing ? "" :
             " seg $seg/$nseg pattern $pidx bits=$bits nact=$(length(active)) stage-iter $(offset + state.iter)"
@@ -797,7 +802,7 @@ function fit_stage(ctx, stage, θ0, stage_idx)
 
     ABORT[] = false
     CB_PREV_U[] = nothing
-    EVAL_COUNT[] = 0
+    EVAL_COUNT[], LAST_EVAL_COUNT[] = 0, 0
     for r in values(ctx.refs); r[] = nothing; end
 
     t0 = time()
@@ -949,13 +954,9 @@ function plot_ms(ctx, θ; abstol=1e-9, reltol=1e-9, title="")
     end
 
     # Update the running Ca global in every stage (fit or not), before any plotting/gap printout.
-    if failed
-        @warn "plot_ms: a shoot failed; LAST_RUN not updated"
-    else
-        spliced_Ca = permutedims(reduce(hcat, Ca_sp))       # 3×NSAMP
-        @assert size(spliced_Ca) == (3, NSAMP) "spliced Ca has size $(size(spliced_Ca)), expected (3, $NSAMP)"
-        LAST_RUN[] = spliced_Ca
-    end
+    spliced_Ca = permutedims(reduce(hcat, Ca_sp))       # 3×NSAMP
+    @assert size(spliced_Ca) == (3, NSAMP) "spliced Ca has size $(size(spliced_Ca)), expected (3, $NSAMP)"
+    LAST_RUN[] = spliced_Ca
 
     isempty(gaps) || println("max/mean endpoint gap: ", maximum(gaps), " / ", sum(gaps) / length(gaps))
 
@@ -1052,3 +1053,4 @@ result = run_schedule(stages, guess_g)
 if result.ctx !== nothing
     display(plot_ms(result.ctx, result.θ))
     display(plot_continuous(result.θ))
+end

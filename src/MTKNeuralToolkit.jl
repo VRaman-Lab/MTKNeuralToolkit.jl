@@ -40,7 +40,7 @@ export AbstractGeometry, NoGeometry, Geometry
 export get_capacitance, get_conductance, get_ca_conversion_factor
 export Pin, OnePort, TwoPort, VectorizedPin, VectorizedOnePort
 
-include("spike_detection.jl")
+include("spikes.jl")
 
 export detect_spikes
 

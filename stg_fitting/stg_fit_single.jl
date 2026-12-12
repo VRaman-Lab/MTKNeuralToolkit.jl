@@ -3,7 +3,7 @@
 # ============================================================
 #const FIT_NEURONS = [:AB]
 const FIT_NEURONS = [:AB, :PY, :LP]   # which neurons to fit: any subset of :AB, :PY, :LP
-const PARALLEL    = false              # true: one worker process per neuron, run concurrently, threads split evenly
+const PARALLEL    = true              # true: one worker process per neuron, run concurrently, threads split evenly
                                       # false: neurons fitted one after another, each with all threads
 const RUN_CHECKS  = false              # pre-fit checks in each worker before fitting; any failure aborts that worker
 const THREADS_TOTAL = Threads.nthreads()
@@ -20,7 +20,7 @@ reparam(x, dir::Symbol, actually_do::Bool=LOG_PARAM) =
 # any package loading so the launcher itself stays light.
 # ============================================================
 const SEED = parse(Int, get(ENV, "SEED", "67"))   # default 67 keeps standalone behaviour unchanged
-const OUTDIR = abspath("nocafit/seed_$SEED")              # every worker runs inside this folder
+const OUTDIR = abspath("results_1/seed_$SEED")              # every worker runs inside this folder
 const STG_ROLE = get(ENV, "STG_ROLE", "launch")
 if STG_ROLE == "launch"
     function _worker_cmd(role, neuron, threads)
@@ -463,9 +463,9 @@ true_g = Dict(
 )
 
 guess_g = Dict(
-    :AB => Dict(:cas=>8.0, :cat=>0.8, :h=>0.8, :ka=>80.0, :kca=>8.0, :kdr=>80.0, :na=>80.0),
-    :LP => Dict(:cas=>8.0, :h=>0.8, :ka=>8.0, :kdr=>8.0, :leak=>0.8, :na=>80.0),
-    :PY => Dict(:cas=>8.0, :cat=>8.0, :h=>0.8, :ka=>8.0, :kdr=>80.0, :leak=>0.8, :na=>80.0),
+    :AB => Dict(:cas=>8.0, :cat=>0.8, :h=>0.08, :ka=>80.0, :kca=>8.0, :kdr=>80.0, :na=>80.0),
+    :LP => Dict(:cas=>8.0, :h=>0.08, :ka=>8.0, :kdr=>8.0, :leak=>0.8, :na=>80.0),
+    :PY => Dict(:cas=>8.0, :cat=>8.0, :h=>0.08, :ka=>80.0, :kdr=>80.0, :leak=>0.08, :na=>80.0),
 )
 
 const TUNABLE_SETS = Dict(
@@ -574,10 +574,8 @@ const PAIR_INDEX = Dict(pr => k for (k, pr) in enumerate(TUNABLE_PAIRS))
 const CA_ALT_FULL = (groups   = (((:AB,:cas),(:AB,:cat),(:PY,:cas),(:PY,:cat),(:LP,:cas)),
                                  ((:AB,:kca),)),
                      patterns = ((1,0), (0,1)),
-                     divider  = 10)
+                     divider  = 6)
 
-# Keep only pairs of the fitted neuron; drop empty groups. With <2 groups left
-# (PY, LP have no kca) alternation is meaningless, so it is turned off.
 function restrict_alt(alt)
     gs = [Tuple(pr for pr in g if haskey(PAIR_INDEX, pr)) for g in alt.groups]
     keep = findall(!isempty, gs)
@@ -588,14 +586,14 @@ end
 const CA_ALT = restrict_alt(CA_ALT_FULL)
 
 const STAGES = [
-    mkstage(n_shoots=16,   k=0.35,  w_obs=0.9, w_mse=0, w_cont=0.1, alternate=CA_ALT, fit_ca=false),
-    mkstage(n_shoots=40,   k=0.3,  w_obs=0.8, w_mse=0, w_cont=0.2, alternate=CA_ALT, fit_ca=false),
-    mkstage(n_shoots=160,  k=0.125,  w_obs=0.2, w_mse=0.55, w_cont=0.25, alternate=CA_ALT, fit_ca=false, P2=5),
-    mkstage(n_shoots=400,  k=0.05,  w_obs=0.05, w_mse=1, w_cont=0.5, fit_ca=false, P2=7),
-    mkstage(n_shoots=2000, k=0.0,  w_obs=0, w_mse=1, w_cont=0.5),
-    mkstage(n_shoots=160,  k=0.1,  w_obs=0.2, w_mse=0.5, w_cont=0.4, alternate=CA_ALT, fit_ca=false),
-    mkstage(n_shoots=40,   k=0.05,  w_obs=0.05, w_mse=1, w_cont=0.25, fit_ca=false),
-    mkstage(n_shoots=16,   k=0.05,  w_obs=0.05, w_mse=1, w_cont=0.1, fit_ca=false)
+    mkstage(n_shoots=16,   k=0.35,  w_obs=0.9, w_mse=0, w_cont=0.1, alternate=CA_ALT, fit_ca=false, P2=6),
+    mkstage(n_shoots=40,   k=0.3,  w_obs=0.8, w_mse=0, w_cont=0.2, alternate=CA_ALT, fit_ca=false, P2=6),
+    mkstage(n_shoots=160,  k=0.125,  w_obs=0.2, w_mse=0.55, w_cont=0.25, alternate=CA_ALT, fit_ca=false, P2=6),
+    mkstage(n_shoots=400,  k=0.05,  w_obs=0.05, w_mse=0.9, w_cont=0.5, fit_ca=false, P2=6),
+    mkstage(n_shoots=2000, k=0.0,  w_obs=0, w_mse=0.66, w_cont=0.34),
+    mkstage(n_shoots=160,  k=0.1,  w_obs=0.15, w_mse=0.5, w_cont=0.35, alternate=CA_ALT, fit_ca=false, P2=6),
+    mkstage(n_shoots=40,   k=0.05,  w_obs=0.05, w_mse=0.7, w_cont=0.25, fit_ca=false),
+    mkstage(n_shoots=16,   k=0.05,  w_obs=0.05, w_mse=0.8, w_cont=0.15, fit_ca=false)
 ]
 
 function split_shoots(N, n_shoots; overlap=1)
